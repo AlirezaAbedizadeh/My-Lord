@@ -1,22 +1,37 @@
 # My Lord
 
-**Two local models work on your code. A miniature Roman court shows who has the floor.**
+**A local coding assistant with an optional theatrical palace interface.**
 
-Give My Lord a task and watch it pass between two local models. The Planner receives your order, inspects the workspace and decides what to delegate. The Coder takes the assignment to the workbench. When the result comes back, the commander carries a report to your seat. Open the log at any point to see what the models read, what ran, and where a task got stuck.
+My Lord brings two local models together to work on your code: a Planner organizes the task and delegates work to a Coder. Use it in the terminal, or watch the work unfold as a miniature performance in a king's palace.
 
-![The My Lord desktop interface showing invoice test output, the final answer and the animated court above the command line](docs/images/invoice-review.png)
+## Your palace, your workflow
+
+You are the **king**, giving orders from your seat. The **Lord** is the Planner: he receives your request, examines the workspace, and directs the work. The **slaves** represent the Coder, carrying out assignments and bringing their results back to the Lord. The scene is a theatrical simulation of the models' work, handoffs, retries, and reports.
+
+Local models can take time on home hardware. The animated interface gives you something engaging to watch while the models work, so waiting feels less tedious. It also keeps the conversation and activity visible: inspect tool calls and results, follow the active role, queue requests, and review the final report.
+
+![The My Lord desktop interface showing an invoice review, its output, and the animated palace](docs/images/invoice-review.png)
 
 *The invoice example in the desktop interface. Expand a tool result to inspect its output, or copy the final answer from the conversation.*
 
-## What it feels like to work with
+## Built to plan, test, and review
 
-Ask **“Run the invoice checks. How many cases pass, and what is the discounted total for three units?”** The approval prompt shows the Python command before it runs. The tool log gives you each test result. The final report says that four checks passed and the discounted total is **3,375 cents**.
+My Lord uses dedicated system prompts for the Planner and Coder to guide the models through a structured development workflow. The Planner breaks a task into small, testable steps, defines functional cases for each one, and includes a final integration step. The Coder is instructed to implement and test the work, including normal and edge cases for Python modules.
 
-Longer jobs use the same interface. You can see which model has the floor, queue another request while it works, and inspect a failed operation without losing your place in the conversation. The court shows a handoff when the Coder reports back and a different scene when a retry guard fires. After delivery, you can rate the report or move straight to the next task.
+After execution, the Planner reviews the test output before marking a step complete; failures can trigger another attempt. This process is designed to catch problems before delivery, though results still depend on the models, the tests, and the task. Running generated scripts may require your approval.
 
-## Take a seat
+## Use the terminal or the palace
 
-On Windows with Python 3.12, run these commands from the repository root to try the animated court. The preview runs without LM Studio or a model download.
+The GUI is optional: the terminal interface runs on its own with `--cli`. Both interfaces use the same controller and local models. The controller also emits versioned events, providing a starting point for building another frontend; a replacement interface needs to implement the appropriate input and event handling described in the [event protocol](docs/event-protocol.md). You can use a different interface in the future, or simply stay in the terminal.
+
+- **Persian and English in the CLI.** Bidirectional RTL/LTR display, Persian shaping, and a live RTL input preview make mixed-language terminal work more usable. Install the dependencies in `requirements.txt` for enhanced rendering and interactive input; rendering also depends on your terminal.
+- **Usage at a glance.** In the desktop interface, follow reported token usage and an expandable memory readout alongside your work. Token counts appear when the backend provides them.
+- **A visible workflow.** See approvals, tool output, model handoffs, retries, queued requests, and final answers as the task progresses.
+- **Two models, one workspace.** Choose separate Planner and Coder models through LM Studio.
+
+## Get started
+
+On Windows with Python 3.12, run these commands from the repository root to try the palace preview. The preview runs without LM Studio or a model download.
 
 ~~~powershell
 py -3.12 -m venv .venv
@@ -24,18 +39,18 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m my_lord.gui.preview
 ~~~
 
-Type `/demo` for a tour. When you want to use your own models, follow the [local setup guide](docs/getting-started.md) and open the included workspace:
+Type `/demo` for a tour. To work with your own models, follow the [local setup guide](docs/getting-started.md), then open the included workspace with the GUI:
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m my_lord --gui --workspace .\examples\invoice
 ~~~
 
-## Inside the court
+Or run the same workspace in the terminal:
 
-- **Two models, one workspace.** Choose separate Planner and Coder models through LM Studio. The terminal and desktop interfaces share the same controller.
-- **An inspectable run.** Tool output, approvals and final answers have distinct places on screen. The status bar follows the active role; measured token usage and an expandable memory readout help you follow local execution.
-- **English and Persian input.** The desktop interface handles bidirectional text, command history, slash completion and Markdown answers.
-- **An interface you can extend.** The controller emits versioned events for planning, tool calls, questions, queue changes and delivery. A different frontend can follow the same [event protocol](docs/event-protocol.md).
+~~~powershell
+.\.venv\Scripts\python.exe -m my_lord --cli --workspace .\examples\invoice
+~~~
 
-[Getting started](docs/getting-started.md) · [Invoice example](examples/invoice/check_invoice.py) · [Sound credits](docs/credits.md)
+Try asking: **“Run the invoice checks. How many cases pass, and what is the discounted total for three units?”** The approval prompt shows the Python command before it runs; the report gives the results.
 
+[Getting started](docs/getting-started.md) · [Event protocol](docs/event-protocol.md) · [Invoice example](examples/invoice/check_invoice.py) · [Sound credits](docs/credits.md)
