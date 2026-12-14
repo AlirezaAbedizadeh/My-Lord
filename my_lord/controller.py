@@ -36,6 +36,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Annotated, TypedDict
+from urllib.request import ProxyHandler, Request, build_opener
 
 from langchain_core.messages import (
     AIMessage,
@@ -530,6 +531,11 @@ IMAGE_CONTEXT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 # =============================================================================
 
 
+class ModelReasoning(TypedDict):
+    allowed_options: list[str]
+    default: str | None
+
+
 class LMSManager:
     def __init__(self):
         self.current_model: str | None = None
@@ -567,6 +573,40 @@ class LMSManager:
             if item.get("type", "llm") == "llm"
             and (item.get("modelKey") or item.get("path"))
         ]
+
+    def model_reasoning(self, model_key: str) -> ModelReasoning | None:
+        """Read the selected model's advertised reasoning settings from LM Studio."""
+        request = Request(
+            f"http://127.0.0.1:{CONFIG['port']}/api/v1/models",
+            headers={"Authorization": "Bearer lm-studio"},
+        )
+        try:
+            with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
+                payload = json.load(response)
+        except (OSError, ValueError):
+            return None
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            return None
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            variants = item.get("variants")
+            if item.get("key") != model_key and not (isinstance(variants, list) and model_key in variants):
+                continue
+            capabilities = item.get("capabilities")
+            reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+            if not isinstance(reasoning, dict):
+                return None
+            options = reasoning.get("allowed_options")
+            if not isinstance(options, list) or not options:
+                return None
+            if any(not isinstance(option, str) or option not in {"off", "on", "low", "medium", "high"}
+                   for option in options):
+                return None
+            default = reasoning.get("default")
+            return {"allowed_options": options, "default": default if default in options else None}
+        return None
 
     def switch_to(self, model_key: str, ctx: int) -> None:
         if self.current_model == model_key and self.current_ctx == ctx:
@@ -633,6 +673,7 @@ class LMSManager:
 lms = LMSManager()
 PLANNER_KEY = ""
 CODER_KEY = ""
+CODER_REASONING: ModelReasoning | None = None
 STEP_BUDGET = {"limit": 18, "used": 0}
 PLAN: list[dict] = []
 CODER_HISTORY: list[str] = []
@@ -1533,6 +1574,16 @@ def request_budget_extension() -> tuple[int, str]:
         return 6, "تکمیل مراحل باقی‌مانده پلن"
 
 
+def coder_reasoning_summary(reasoning: ModelReasoning | None) -> str:
+    if reasoning is None:
+        return "LM Studio has not reported a reasoning setting for this Coder."
+    if all(option == "off" for option in reasoning["allowed_options"]):
+        return "LM Studio reports only the off reasoning setting for this Coder."
+    default = reasoning["default"]
+    suffix = f" Its reported default is {default}." if default is not None else ""
+    return "LM Studio reports reasoning support for this Coder." + suffix
+
+
 def _build_escalation_report(
     target_file: str,
     reason: str,
@@ -1585,7 +1636,8 @@ def _build_escalation_report(
     dep_hint = ", ".join(f"`{fp}`" for fp in py_refs.keys()) if py_refs else "dependent `.py` modules"
     sections.append(
         "\n--- ACTION REQUIRED FROM PLANNER (REASONING DIAGNOSIS) ---\n"
-        "The Coder (a fast non-reasoning model) got stuck on this bug.\n"
+        "The Coder got stuck on this bug.\n"
+        f"Coder reasoning: {coder_reasoning_summary(CODER_REASONING)}\n"
         "1. Inspect the `CRASH FRAME RUNTIME LOCALS` and `ACTUAL CRASH FILE WINDOW` above — they show the exact variable values/lengths at crash time.\n"
         f"2. MANDATORY: If the bug comes from an upstream module ({dep_hint}), call `read_file` on it if needed, "
         "then call `delegate_to_coder(step_id=0, target_file='<broken_upstream_file.py>', task='...')` to fix that upstream file directly!\n"
@@ -2781,21 +2833,16 @@ def build_app():
 def select_models(
     planner_arg: str | None = None, coder_arg: str | None = None, *, gui: bool = False
 ) -> None:
-    global PLANNER_KEY, CODER_KEY
+    global PLANNER_KEY, CODER_KEY, CODER_REASONING
     models = lms.list_llms()
     if not models:
         console.print("هیچ مدل LLM توی LM Studio پیدا نشد.")
         sys.exit(1)
 
-    if planner_arg and coder_arg:
-        PLANNER_KEY = planner_arg
-        CODER_KEY = coder_arg
-        console.print_raw(f"\nPlanner: {PLANNER_KEY}\nCoder:   {CODER_KEY}")
-        return
-
-    console.print("\nمدل‌های موجود در LM Studio:")
-    for idx, m in enumerate(models, 1):
-        console.print_raw(f"  {idx}. {m}")
+    if not (planner_arg and coder_arg):
+        console.print("\nمدل‌های موجود در LM Studio:")
+        for idx, m in enumerate(models, 1):
+            console.print_raw(f"  {idx}. {m}")
 
     def _pick(label: str) -> str:
         while True:
@@ -2810,9 +2857,11 @@ def select_models(
                 return models[int(raw) - 1]
             console.print("شماره نامعتبره، دوباره وارد کن.")
 
-    PLANNER_KEY = planner_arg or _pick("PLANNER (مثلاً Qwen 3.5 / Gemma 4)")
-    CODER_KEY = coder_arg or _pick("CODER (مثلاً Qwen 2.5 Coder)")
+    planner = planner_arg or _pick("PLANNER (مثلاً Qwen 3.5 / Gemma 4)")
+    coder = coder_arg or _pick("CODER (مثلاً Qwen 2.5 Coder)")
+    PLANNER_KEY, CODER_KEY, CODER_REASONING = planner, coder, lms.model_reasoning(coder)
     console.print_raw(f"\nPlanner: {PLANNER_KEY}\nCoder:   {CODER_KEY}")
+    console.print_raw(f"Coder reasoning: {coder_reasoning_summary(CODER_REASONING)}")
 
 
 def print_help() -> None:
@@ -3084,7 +3133,7 @@ def handle_slash_command(
         if during_busy:
             console.print("تغییر مدل حین اجرا مجاز نیست؛ اول /stop بزن یا صبر کن تمام شود.")
             return "handled"
-        select_models()
+        select_models(gui=GUI_ACTIVE)
         lms.switch_to(PLANNER_KEY, ctx=CONFIG["planner_ctx"])
         return "handled"
 
