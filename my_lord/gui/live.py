@@ -8,7 +8,8 @@ from tkinter import ttk
 from collections import deque
 from pathlib import Path
 
-from .bidi_text import BidiEntry, visual_chars
+from ..i18n import current_text, get_language, set_language, tr
+from .bidi_text import BidiEntry, right_to_left, visual_chars
 from .conversation_markdown import ConversationMarkdown
 from .court import BG, FEEDBACK_WAIT_MS, CourtMock
 from .slash_menu import SlashMenu
@@ -48,7 +49,7 @@ class LiveCourt(CourtMock):
         self.operation_started_at = time.monotonic()
         self._resource_summary = ""
         self.active_actor = "—"
-        self.active_operation = "آماده"
+        self.active_operation = tr("آماده", "Ready")
         self.operation_running = False
         self.operation_elapsed = 0.0
         self.project_name = "—"
@@ -187,7 +188,7 @@ class LiveCourt(CourtMock):
         role = self.active_actor.lower()
         model = self.session.get(role) if role in {"planner", "coder"} else None
         role_label = " / ".join(part for part in (role.title(), model) if part and part != "—")
-        parts = [role_label, self.active_operation, f"{elapsed:.0f}s" if self.operation_running else ""]
+        parts = [role_label, current_text(self.active_operation), f"{elapsed:.0f}s" if self.operation_running else ""]
         m = self.metrics
         seconds, output = m.get("elapsed_seconds"), m.get("output_tokens")
         used, limit = m.get("input_tokens"), m.get("context_limit")
@@ -242,6 +243,12 @@ class LiveCourt(CourtMock):
                   bg="#22292e", fg="#d8b979", activebackground="#474036",
                   activeforeground="#f6eddd", relief="flat", padx=7,
                   font=("Cascadia Mono", 8)).pack(side="right", padx=(0, 6))
+        self.language_button = tk.Button(
+            self.header, text=self._language_button_text(), command=self._toggle_language,
+            bg="#22292e", fg="#d8b979", activebackground="#474036",
+            activeforeground="#f6eddd", relief="flat", padx=7, font=("Cascadia Mono", 8),
+        )
+        self.language_button.pack(side="right", padx=(0, 6))
         self.header_status.pack(side="left", fill="x", expand=True, padx=8)
         self.transcript = tk.PanedWindow(self.root, orient="vertical", bg="#484139",
                                          bd=0, sashwidth=4, sashrelief="flat")
@@ -286,36 +293,48 @@ class LiveCourt(CourtMock):
                 self.last_answer = text.rstrip()
             self.conversation_markdown.append(role, text.rstrip(), tag)
 
+    def _language_button_text(self):
+        text = tr("Language: FA → English", "Language: EN → فارسی")
+        return "".join(ch for ch, _ in visual_chars(text, False))
+
+    def _toggle_language(self):
+        set_language("en" if get_language() == "fa" else "fa")
+        self.language_button.configure(text=self._language_button_text())
+        self.menu.dismissed_text = None
+        self.menu.refresh()
+
     def _refresh_hint(self):
         self.bidi_entry.schedule()
         phase = self.session_phase.casefold()
         hints = {
-            "starting": "نشست در حال آغاز است…",
-            "loading": "مدل‌ها در حال بارگذاری‌اند…",
-            "error": "خطای نشست · گزارش را بررسی کنید",
-            "ready": "درخواست را بنویسید",
-            "running": "در حال اجرا · پیام تازه به صف می‌رود",
-            "approval": "تأیید لازم است",
-            "rating": "امتیاز پاسخ: /rate 0..5 یا /skip",
+            "starting": tr("نشست در حال آغاز است…", "Starting session..."),
+            "loading": tr("مدل‌ها در حال بارگذاری‌اند…", "Loading models..."),
+            "error": tr("خطای نشست · گزارش را بررسی کنید", "Session error. Check the log."),
+            "ready": tr("درخواست را بنویسید", "Enter a request"),
+            "running": tr("در حال اجرا · پیام تازه به صف می‌رود", "Working. New messages go to the queue."),
+            "approval": tr("تأیید لازم است", "Approval required"),
+            "rating": tr("امتیاز پاسخ: /rate 0..5 یا /skip", "Rate the answer with /rate 0..5 or /skip"),
         }
         if self.live_prompt:
-            message = "پاسخ تأیید را انتخاب کنید" if self._approval_choices() else "پاسخ را بنویسید"
+            message = tr("پاسخ تأیید را انتخاب کنید", "Choose an approval response") if self._approval_choices() else tr("پاسخ را بنویسید", "Type your answer")
         elif self.rating_waiting:
-            message = "فرمان جدید را شروع کنید یا با /rate امتیاز بدهید"
+            message = tr("فرمان جدید را شروع کنید یا با /rate امتیاز بدهید", "Start a new command or rate this answer with /rate")
         elif self.entry.get().lstrip().startswith("/"):
-            message = "اجرای دستور · تکمیل با Tab"
+            message = tr("اجرای دستور · تکمیل با Tab", "Run command. Press Tab to complete.")
         elif phase == "running":
-            message = f"ارسال به صف · {self.backend_queue_count} در انتظار"
+            message = tr(f"ارسال به صف · {self.backend_queue_count} در انتظار", f"Add to queue ({self.backend_queue_count} waiting)")
         elif phase == "selecting":
-            message = "شمارهٔ مدل را وارد کنید"
+            message = tr("شمارهٔ مدل را وارد کنید", "Enter a model number")
         elif self.queue_prompt:
-            message = "فرمان جدید را بنویسید یا با /scrolls پیام صف را اجرا کنید"
+            message = tr("فرمان جدید را بنویسید یا با /scrolls پیام صف را اجرا کنید", "Enter a new command or run the next queued message with /scrolls")
         else:
-            message = hints.get(phase, "شروع فرمان جدید")
-        parts = [message]
-        # Render Persian in visual order for Tk labels; the entry has its own bidi view.
-        text = " · ".join(parts)
-        self.input_hint.configure(text="".join(ch for ch, _ in visual_chars(text, True)))
+            message = hints.get(phase, tr("شروع فرمان جدید", "Start a new command"))
+        rtl = right_to_left(message)
+        self.input_hint.configure(
+            text="".join(ch for ch, _ in visual_chars(message, rtl)),
+            anchor="e" if rtl else "w",
+            justify="right" if rtl else "left",
+        )
         if hasattr(self, "header_status"):
             self._refresh_header()
 
@@ -358,7 +377,7 @@ class LiveCourt(CourtMock):
                 self.operation_started_at = time.monotonic()
             elif self.session_phase in {"ready", "error"}:
                 self.operation_elapsed = 0.0
-                self.active_operation = "آماده" if self.session_phase == "ready" else "خطا"
+                self.active_operation = tr("آماده", "Ready") if self.session_phase == "ready" else tr("خطا", "Error")
             self._write(f"SESSION · {self.session_phase.upper()} · {event.get('text', '')}\n", "sys")
             self.caption.configure(text=f"SESSION · {self.session_phase.upper()}")
             self._refresh_header()
@@ -401,8 +420,8 @@ class LiveCourt(CourtMock):
         elif kind == "answer":
             self.pending_scene.append(("answer", event))
         elif kind == "request":
-            self.event_hint = "درخواست پاسخ شما را دارد"
-            self.active_operation = "پاسخ در انتظار شما"
+            self.event_hint = tr("درخواست پاسخ شما را دارد", "Waiting for your response")
+            self.active_operation = tr("پاسخ در انتظار شما", "Awaiting your answer")
             self.operation_running = False
             self._refresh_hint()
             self._chat("REQUEST", detail, "request")
@@ -412,12 +431,12 @@ class LiveCourt(CourtMock):
             self._refresh_hint()
         elif kind == "accepted" and action == "/intake":
             self.queue_prompt = None
-            self.active_operation = "پذیرش درخواست"
+            self.active_operation = tr("پذیرش درخواست", "Accepting request")
             self.operation_running = True
             self.operation_started_at = time.monotonic()
             self.operation_elapsed = 0.0
             self.session_phase = "running"
-            self.event_hint = "درخواست پذیرفته شد · پیام تازه به صف می‌رود"
+            self.event_hint = tr("درخواست پذیرفته شد · پیام تازه به صف می‌رود", "Request accepted. New messages go to the queue.")
             self._refresh_hint()
             self.pending_scene.append(("intake", event))
         elif kind == "stage" and action in {"/work", "/retry", "/deliver", "/stop", "think_start", "think_end", "dispatch", "coder_result"}:
@@ -432,10 +451,10 @@ class LiveCourt(CourtMock):
                 if not self.operation_running:
                     self.operation_started_at = time.monotonic()
                 self.operation_running = True
-            stage_hints = {"/work": "در حال انجام کار", "/retry": "در حال تلاش دوباره",
-                           "/deliver": "گزارش آمادهٔ تحویل است", "/stop": "توقف درخواست شد",
-                           "think_start": "فرمانده در حال بررسی است", "think_end": "بررسی پایان یافت",
-                           "dispatch": "کار به کدنویس واگذار شد", "coder_result": "نتیجهٔ کدنویس دریافت شد"}
+            stage_hints = {"/work": tr("در حال انجام کار", "Working"), "/retry": tr("در حال تلاش دوباره", "Retrying"),
+                           "/deliver": tr("گزارش آمادهٔ تحویل است", "The report is ready to deliver"), "/stop": tr("توقف درخواست شد", "Stop requested"),
+                           "think_start": tr("فرمانده در حال بررسی است", "Planner is reviewing the request"), "think_end": tr("بررسی پایان یافت", "Review complete"),
+                           "dispatch": tr("کار به کدنویس واگذار شد", "Task assigned to Coder"), "coder_result": tr("نتیجهٔ کدنویس دریافت شد", "Coder result received")}
             self.event_hint = stage_hints.get(action, detail)
             self._refresh_hint()
             self.pending_scene.append((action.lstrip("/"), event))
@@ -449,9 +468,9 @@ class LiveCourt(CourtMock):
                 "worker" if self.coder_assigned else "lord"
             )
             self._chat("LORD ASKS", event.get("prompt", detail), "request")
-            self.active_operation = "تأیید لازم است" if kind == "approval" else "پاسخ لازم است"
+            self.active_operation = tr("تأیید لازم است", "Approval required") if kind == "approval" else tr("پاسخ لازم است", "Answer required")
             self.operation_running = False
-            self.event_hint = "تأیید لازم است" if kind == "approval" else "پاسخ شما لازم است"
+            self.event_hint = tr("تأیید لازم است", "Approval required") if kind == "approval" else tr("پاسخ شما لازم است", "Your answer is needed")
             self._refresh_prompt_buttons()
             self._refresh_hint()
             self._scene()
@@ -459,7 +478,7 @@ class LiveCourt(CourtMock):
             if self.live_prompt["prompt_id"] == event.get("prompt_id"):
                 self.live_prompt = None
                 self.approval_wait_owner = None
-                self.event_hint = "تأیید ثبت شد · کار ادامه می‌یابد"
+                self.event_hint = tr("تأیید ثبت شد · کار ادامه می‌یابد", "Approval recorded. Work is continuing.")
                 self._refresh_prompt_buttons()
                 self._refresh_hint()
                 self._scene()
@@ -471,11 +490,11 @@ class LiveCourt(CourtMock):
                     self.pending_scene.append(("rate", {**event, "estimate": estimate}))
                     self.rating_waiting = None
                     self.session_phase = "ready"
-                    self.event_hint = "امتیاز شما ثبت شد"
+                    self.event_hint = tr("امتیاز شما ثبت شد", "Your rating was recorded")
                     self._refresh_hint()
             else:
                 self.rating_waiting = event
-                self.event_hint = "امتیاز پاسخ: /rate 0..5 یا /skip"
+                self.event_hint = tr("امتیاز پاسخ: /rate 0..5 یا /skip", "Rate the answer with /rate 0..5 or /skip")
                 self._refresh_hint()
                 self.pending_scene.append(("rating_prompt", event))
         elif kind == "rating_cleared":
@@ -486,13 +505,13 @@ class LiveCourt(CourtMock):
             self.pending_scene.append(("rating_cleared", event))
         elif kind == "queue":
             self._update_queue(action, event)
-            self.event_hint = f"صف به‌روزرسانی شد · {self.backend_queue_count} پیام در صف"
+            self.event_hint = tr(f"صف به‌روزرسانی شد · {self.backend_queue_count} پیام در صف", f"Queue updated ({self.backend_queue_count} waiting)")
             self._refresh_hint()
         elif kind == "queue_choice":
             choice = (event["count"], event.get("next_text"))
             if choice != self.queue_prompt:
                 self.queue_prompt = choice
-                self.event_hint = "پیام بعدی صف: /scrolls برای اجرا یا /new برای درخواست تازه"
+                self.event_hint = tr("پیام بعدی صف: /scrolls برای اجرا یا /new برای درخواست تازه", "Next queued message: /scrolls to run it or /new for a new request")
                 self._refresh_hint()
                 self.pending_scene.append(("queue_choice", event))
         elif kind == "close":
@@ -565,7 +584,7 @@ class LiveCourt(CourtMock):
             if self.rating_waiting is event:
                 seconds = FEEDBACK_WAIT_MS // 1000
                 self.caption.configure(text=f"REPORT DELIVERED · /rate 0..5 or /skip · {seconds}s")
-                self._chat("REQUEST", f"برآورد Coder: {event.get('estimate', self.mock_estimate)}/5. رضایت شما: /rate 0..5 یا /skip", "request")
+                self._chat("REQUEST", tr(f"برآورد Coder: {event.get('estimate', self.mock_estimate)}/5. رضایت شما: /rate 0..5 یا /skip", f"Coder estimate: {event.get('estimate', self.mock_estimate)}/5. Rate with /rate 0..5 or /skip."), "request")
                 self._later(FEEDBACK_WAIT_MS, self.generation, lambda: self._expire_live_rating(prompt_id))
         elif kind == "rating_cleared" and self.shown_rating_id == event["prompt_id"]:
             self.shown_rating_id = None

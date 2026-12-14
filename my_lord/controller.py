@@ -56,6 +56,7 @@ from pydantic import BaseModel, Field
 
 from .slash_commands import SLASH_COMMANDS, VALID_EFFORTS, slash_completions
 from .mcp_client import MCPImage, WorkspaceMCP
+from .i18n import current_text, get_language, normalize_language, set_language, tr
 
 # Optional Persian/RTL & interactive CLI dependencies
 try:
@@ -305,7 +306,7 @@ class RTLConsole:
             return text
         out_lines: list[str] = []
         in_code_block = False
-        for line in text.splitlines():
+        for line in text.splitlines(keepends=True):
             stripped = line.strip()
             if stripped.startswith("```"):
                 in_code_block = not in_code_block
@@ -314,8 +315,9 @@ class RTLConsole:
             if in_code_block or line.startswith(("+++ ", "--- ", "@@ ")):
                 out_lines.append(line)
             else:
-                out_lines.append(self.format_line(line))
-        return "\n".join(out_lines)
+                body = line.rstrip("\r\n")
+                out_lines.append(self.format_line(body) + line[len(body):])
+        return "".join(out_lines)
 
     def print(self, text: str = "", end: str = "\n", flush: bool = True, *, gui: bool = True) -> None:
         rendered = self.format_text(str(text))
@@ -347,20 +349,19 @@ class RTLConsole:
         with QUEUE_LOCK:
             qlen = len(MESSAGE_QUEUE)
         if qlen:
-            parts.append(self.format_line(f"صف: {qlen}"))
+            parts.append(self.format_line(tr(f"صف: {qlen}", f"Queue: {qlen}")))
         with CONFIRM_LOCK:
             pending_q = PENDING_CONFIRM["prompt"] if PENDING_CONFIRM else ""
         if pending_q:
-            parts.append(self.format_line("منتظر تایید (y/n)"))
+            parts.append(self.format_line(tr("منتظر تایید (y/n)", "Waiting for approval (y/n)")))
         if get_app is not None and self._should_reshape():
             try:
                 buf_text = get_app().current_buffer.text
             except Exception:
                 buf_text = ""
             if buf_text and PERSIAN_ARABIC_RE.search(buf_text):
-                preview = self.format_line(self.normalize_input(buf_text))
-                label = self.format_line("پیش‌نمایش:")
-                parts.append(f"{preview} {label}")
+                label = tr("پیش‌نمایش:", "Preview:")
+                parts.append(self.format_line(f"{label} {self.normalize_input(buf_text)}"))
         if not parts:
             eff = CONFIG.get("reasoning_effort", "low")
             return f" effort: {eff} | / = commands "
@@ -465,7 +466,7 @@ class RTLConsole:
         if self._session is not None and remember_question and not normalized.startswith('/'):
             self._session.history.remember(normalized)
         if echo_persian and use_history and self._should_reshape() and PERSIAN_ARABIC_RE.search(normalized):
-            self.print(f"[متن ارسالی] {normalized}")
+            self.print(tr(f"[متن ارسالی] {normalized}", f"[Input] {normalized}"))
         return normalized
 
     def ask(self, prompt: str, use_history: bool = False, *, choices=()) -> str:
@@ -478,7 +479,7 @@ class RTLConsole:
             and (HAS_PROMPT_TOOLKIT or GUI_ACTIVE)
             and threading.current_thread() is not threading.main_thread()
         ):
-            self.print(f"\n[نیاز به تایید] {prompt.strip()}", gui=False)
+            self.print(tr(f"\n[نیاز به تایید] {prompt.strip()}", f"\n[Approval required] {prompt.strip()}"), gui=False)
             if not choices and re.search(r"\(\s*y\s*/\s*n\s*\)", prompt, re.IGNORECASE):
                 choices = ("y", "n")
             kind = "approval" if choices else "question"
@@ -1556,22 +1557,23 @@ def detect_stream_degeneration(text: str) -> str | None:
 
 def request_budget_extension() -> tuple[int, str]:
     estimator = make_llm(temperature=0.1, max_tokens=256, timeout=60)
+    language = "Persian" if get_language() == "fa" else "English"
     prompt = (
         f"Current plan status:\n{format_plan_status()}\n\n"
         f"Steps used: {STEP_BUDGET['used']}/{STEP_BUDGET['limit']}.\n"
         "Estimate how many EXTRA manager steps you need to finish the remaining TODO steps "
-        "and give a 1-sentence reason in Persian.\n"
-        'Reply ONLY with valid JSON: {"extra_steps": <int>, "reason": "<Persian reason>"}'
+        f"and give a 1-sentence reason in {language}.\n"
+        'Reply ONLY with valid JSON: {"extra_steps": <int>, "reason": "<reason>"}'
     )
     try:
         raw = strip_thinking(estimator.invoke([HumanMessage(content=prompt)]).content)
         match = re.search(r"\{.*?\}", raw, re.DOTALL)
         data = json.loads(match.group(0)) if match else {}
         extra = max(1, int(data.get("extra_steps", 6)))
-        reason = str(data.get("reason", "تکمیل مراحل باقی‌مانده پلن"))
+        reason = str(data.get("reason", tr("تکمیل مراحل باقی‌مانده پلن", "Complete the remaining plan steps")))
         return extra, reason
     except Exception:
-        return 6, "تکمیل مراحل باقی‌مانده پلن"
+        return 6, tr("تکمیل مراحل باقی‌مانده پلن", "Complete the remaining plan steps")
 
 
 def coder_reasoning_summary(reasoning: ModelReasoning | None) -> str:
@@ -1666,18 +1668,18 @@ def create_plan(steps: list[PlanStep]) -> str:
     if not steps:
         return "Error: plan must contain at least one step."
 
-    console.print("\n=== پلن پیشنهادی ===")
-    gui_stage("question", "پلن پیشنهادی برای بررسی لورد آماده است")
+    console.print(tr("\n=== پلن پیشنهادی ===", "\n=== Proposed plan ==="))
+    gui_stage("question", tr("پلن پیشنهادی برای بررسی لورد آماده است", "The proposed plan is ready for review"))
     for s in steps:
-        tag = " [تست یکپارچه نهایی]" if s.is_integration else ""
+        tag = tr(" [تست یکپارچه نهایی]", " [Final integration test]") if s.is_integration else ""
         console.print(f"  {s.step_id}. [{s.file_path}]{tag} {s.goal}")
         console.print(f"     Interface: {s.interface}")
         console.print(f"     Test: {s.functional_test}")
     console.print("====================")
 
-    ans = console.ask("\nاین پلن رو تایید می‌کنی؟ (y/n): ").lower()
+    ans = console.ask(tr("\nاین پلن رو تایید می‌کنی؟ (y/n): ", "\nApprove this plan? (y/n): ")).lower()
     if ans not in {"y", "yes", "بله", "آره"}:
-        feedback = console.ask("چه تغییری توی پلن بده؟ (خالی بذار برای ساده‌سازی): ")
+        feedback = console.ask(tr("چه تغییری توی پلن بده؟ (خالی بذار برای ساده‌سازی): ", "What should change in the plan? (Leave blank to simplify it): "))
         return f"Plan rejected by user. Feedback: {feedback or 'Revise and simplify the plan.'}"
 
     PLAN = [
@@ -1712,7 +1714,7 @@ def complete_task(step_id: int, verification_note: str) -> str:
             nxt = (
                 f"Next: Step {next_steps[0]['step_id']} ({next_steps[0]['file_path']})"
                 if next_steps
-                else "All steps DONE! Present your final analysis and summary in Persian."
+                else "All steps DONE! Present your final analysis and summary in the user's language."
             )
             return f"Step {step_id} marked DONE.\n{format_plan_status()}\n{nxt}"
     return f"Error: step_id {step_id} not found in plan."
@@ -1727,8 +1729,8 @@ def set_step_budget(new_limit: int, reason: str) -> str:
             f"({STEP_BUDGET['used']})."
         )
     ans = console.ask(
-        f"\n[BUDGET] با توجه به مراحل پلن، در کل به {new_limit} قدم نیاز دارم "
-        f"(مصرف‌شده: {STEP_BUDGET['used']}).\nدلیل: {reason}\nتایید می‌کنی؟ (y/n): "
+        tr(f"\n[BUDGET] با توجه به مراحل پلن، در کل به {new_limit} قدم نیاز دارم "
+        f"(مصرف‌شده: {STEP_BUDGET['used']}).\nدلیل: {reason}\nتایید می‌کنی؟ (y/n): ", f"\n[BUDGET] The plan needs {new_limit} steps in total ({STEP_BUDGET['used']} used).\nReason: {reason}\nApprove? (y/n): ")
     ).lower()
     if ans in {"y", "yes", "بله", "آره"}:
         STEP_BUDGET["limit"] = new_limit
@@ -1782,15 +1784,15 @@ def run_script(path: str) -> str:
     if not target.is_file() or target.suffix != ".py":
         return f"Error: Python file not found: {path}"
     if not CONFIG["auto_run"]:
-        ans = console.ask(f"\n[RUN SCRIPT] python {path}\nاجرا بشه؟ (y/n): ").lower()
+        ans = console.ask(tr(f"\n[RUN SCRIPT] python {path}\nاجرا بشه؟ (y/n): ", f"\n[RUN SCRIPT] python {path}\nRun it? (y/n): ")).lower()
         if ans not in {"y", "yes", "بله", "آره"}:
             return f"PAUSED: Execution of {path} skipped by user."
-    gui_stage("working", f"اجرای آزمایشی {path}", actor="tool")
+    gui_stage("working", tr(f"اجرای آزمایشی {path}", f"Testing {path}"), actor="tool")
     started = time.monotonic()
     rc, out, _ = _run_python_file(path)
     shown = format_output(out)
     status = "RUN OK (exit_code=0)" if rc == 0 else f"RUN FAILED (exit_code={rc})"
-    gui_stage("return" if rc == 0 else "reprimand", f"اجرای {path}: {status}", actor="coder")
+    gui_stage("return" if rc == 0 else "reprimand", tr(f"اجرای {path}: {status}", f"Ran {path}: {status}"), actor="coder")
     _publish_operation_result("run_script", f"{status} for `{path}`:\n{out}", started, returncode=rc)
     return f"{status} for `{path}`:\n{shown}"
 
@@ -1944,7 +1946,7 @@ def delegate_to_coder(
         prev_sig, prev_crash_file, prev_ctx_set = LAST_ESCALATIONS[target_norm]
         if prev_crash_file != target_norm:
             gui_event("guard", action="/guard 6", guard=6, reason="upstream failure blocks delegation", text=target_norm)
-            gui_stage("blocked", f"واگذاری مسدود شد: خطا در {prev_crash_file}")
+            gui_stage("blocked", tr(f"واگذاری مسدود شد: خطا در {prev_crash_file}", f"Delegation blocked by an error in {prev_crash_file}"))
             return (
                 f"BLOCKED: `{target_norm}` already escalated because of `{prev_sig}` inside `{prev_crash_file}`!\n"
                 f"Do NOT delegate `{target_norm}` again yet. First inspect/fix the upstream broken file "
@@ -1953,7 +1955,7 @@ def delegate_to_coder(
             )
         if cur_ctx_set <= prev_ctx_set:
             gui_event("guard", action="/guard 6", guard=6, reason="repeated delegation without new context", text=target_norm)
-            gui_stage("blocked", f"واگذاری تکراری {target_norm} مسدود شد")
+            gui_stage("blocked", tr(f"واگذاری تکراری {target_norm} مسدود شد", f"Repeated delegation for {target_norm} was blocked"))
             return (
                 f"BLOCKED: `{target_norm}` already escalated with `{prev_sig}` and neither an upstream module was fixed "
                 f"nor were any new `context_files` provided!\n"
@@ -1976,8 +1978,8 @@ def delegate_to_coder(
         else "Test core cases and print inputs/outputs."
     )
 
-    gui_stage("dispatch", f"واگذاری گام {step_id}: {target_norm}", actor="coder")
-    gui_stage("pledge", f"کدنویس برای گام {step_id} فراخوانده شد")
+    gui_stage("dispatch", tr(f"واگذاری گام {step_id}: {target_norm}", f"Delegating step {step_id}: {target_norm}"), actor="coder")
+    gui_stage("pledge", tr(f"کدنویس برای گام {step_id} فراخوانده شد", f"Coder called for step {step_id}"))
     lms.switch_to(CODER_KEY, ctx=CONFIG["coder_ctx"])
 
     prev_code = (
@@ -2036,7 +2038,7 @@ def delegate_to_coder(
     auto_approve = CONFIG["auto_run"]
 
     for attempt in range(1, MAX_CODER_ATTEMPTS + 1):
-        gui_stage("working", f"کدنویس روی {target_norm} کار می‌کند · تلاش {attempt}", actor="coder")
+        gui_stage("working", tr(f"کدنویس روی {target_norm} کار می‌کند · تلاش {attempt}", f"Coder is working on {target_norm} (attempt {attempt})"), actor="coder")
         # Reload context files on each attempt so Coder always sees its latest multi-file edits
         coder_ctx_budget = max(2500, int((CONFIG["coder_ctx"] - 3500) * 1.8))
         files_blob, ref_files_map = build_context_blob(
@@ -2285,7 +2287,7 @@ def delegate_to_coder(
             planned_writes.append((rel_fp, abs_p, old_txt, new_txt))
 
         if section_error is not None:
-            gui_stage("reprimand", f"ویرایش رد شد: {section_error}")
+            gui_stage("reprimand", tr(f"ویرایش رد شد: {section_error}", f"Edit rejected: {section_error}"))
             patch_fails += 1
             stuck_bumps += 1
             no_exec_streak += 1
@@ -2378,8 +2380,8 @@ def delegate_to_coder(
 
         if not auto_approve:
             ans = console.ask(
-                f"\n[RUN] python {target_norm}\n"
-                "اجرا بشه؟ (y=بله / a=همیشه برای این مرحله / s=رد شدن): ",
+                tr(f"\n[RUN] python {target_norm}\n"
+                "اجرا بشه؟ (y=بله / a=همیشه برای این مرحله / s=رد شدن): ", f"\n[RUN] python {target_norm}\nRun it? (y=yes / a=always for this step / s=skip): "),
                 choices=("y", "a", "s"),
             ).lower()
             if ans in {"a", "always"}:
@@ -2397,7 +2399,7 @@ def delegate_to_coder(
                 local_mod = (WORKSPACE / f"{pkg}.py").exists() or (WORKSPACE / pkg).is_dir()
                 if not local_mod:
                     inst = console.ask(
-                        f"\n[DEP] پکیج '{pkg}' نصب نیست. `pip install {pkg}` اجرا بشه؟ (y/n): "
+                        tr(f"\n[DEP] پکیج '{pkg}' نصب نیست. `pip install {pkg}` اجرا بشه؟ (y/n): ", f"\n[DEP] Package '{pkg}' is missing. Run `pip install {pkg}`? (y/n): ")
                     ).lower()
                     if inst in {"y", "yes", "بله", "آره"}:
                         _pip_install(pkg)
@@ -2414,7 +2416,7 @@ def delegate_to_coder(
             updated_list = ", ".join(f"`{fp}`" for fp, _, _, _ in changed_files)
             iface = MODULE_INTERFACES.get(target_norm) or extract_python_interface(prev_code, max_chars=900)
             console.print_raw(f"[RUN OK on attempt {attempt}]\n{shown}")
-            gui_stage("return", f"تست {target_norm} موفق شد")
+            gui_stage("return", tr(f"تست {target_norm} موفق شد", f"{target_norm} passed its test"))
             CODER_HISTORY.append(
                 f"- Step {step_id} ({target_norm}, updated {updated_list}): PASSED -> {shown[-220:]}"
             )
@@ -2483,7 +2485,7 @@ def delegate_to_coder(
     crash_f = extract_traceback_workspace_file(last_error, target_norm) if last_error else target_norm
     LAST_ESCALATIONS[target_norm] = (error_sigs[-1] if error_sigs else "MAX_ATTEMPTS", crash_f, cur_ctx_set)
     gui_event("guard", action="/guard 5", guard=5, reason="coder attempt cap", text=target_norm)
-    gui_stage("escalate", f"کدنویس پس از {MAX_CODER_ATTEMPTS} تلاش ناموفق، موضوع را ارجاع داد")
+    gui_stage("escalate", tr(f"کدنویس پس از {MAX_CODER_ATTEMPTS} تلاش ناموفق، موضوع را ارجاع داد", f"Coder escalated after {MAX_CODER_ATTEMPTS} failed attempts"))
     log_trace("coder_max_attempts", {"step": step_id, "file": target_norm})
     return _build_escalation_report(
         target_norm,
@@ -2554,7 +2556,7 @@ Core Workflow:
    - Read `CRASH FRAME RUNTIME LOCALS` and `ACTUAL CRASH FILE WINDOW` carefully (they show exact variable values/lengths at crash time).
    - If the root cause is in an upstream module (even one already marked DONE or not in the current plan), fix that upstream file directly using `delegate_to_coder(step_id=0, target_file='<upstream.py>', task='...')`, then re-run the failing script with `run_script`.
    - NEVER call `create_plan` again while a plan is active.
-6. FINAL ANALYSIS: After the final integration step passes and all steps are DONE, present a clear, concise Persian summary analyzing the final end-to-end test results and how every requirement was verified.
+6. FINAL ANALYSIS: After the final integration step passes and all steps are DONE, present a clear, concise summary analyzing the final end-to-end test results and how every requirement was verified.
 7. BE DECISIVE (NO MANUAL ARITHMETIC IN THOUGHT): Keep internal reasoning very brief (3-5 short sentences max) and call the next tool immediately. NEVER perform multi-step manual numerical, bitwise, or algorithmic calculations in your head — inspect files with `read_file` or verify outputs by running Python with `run_script` / `delegate_to_coder`."""
 
 
@@ -2569,7 +2571,7 @@ def _invoke_planner_streaming(
 ) -> tuple[AIMessage, bool]:
     """Stream Planner tokens with live progress and a runaway-thinking circuit breaker.
     Returns `(ai_message, was_truncated_or_aborted)`."""
-    gui_stage("think_start", "فرمانده در حال بررسی درخواست است", actor="planner")
+    gui_stage("think_start", tr("فرمانده در حال بررسی درخواست است", "Planner is reviewing the request"), actor="planner")
     effort = (
         effort_override
         if effort_override is not None
@@ -2701,7 +2703,7 @@ def _invoke_planner_streaming(
 
 
 def agent_node(state: AgentState):
-    gui_stage("planning", "فرمانده در حال برنامه‌ریزی است")
+    gui_stage("planning", tr("فرمانده در حال برنامه‌ریزی است", "Planner is preparing a plan"))
     lms.switch_to(PLANNER_KEY, ctx=CONFIG["planner_ctx"])
     eff_now = CONFIG.get("turn_reasoning_effort") or CONFIG.get("reasoning_effort") or "low"
     if CONFIG.get("show_think"):
@@ -2724,7 +2726,12 @@ def agent_node(state: AgentState):
     if registry:
         extra_blocks.append(registry)
 
-    system_content = SYSTEM_PROMPT
+    interface_language = "Persian" if get_language() == "fa" else "English"
+    system_content = (
+        "Follow the user's requested answer language. Otherwise, answer in the language of their latest "
+        f"request, or use {interface_language} if their language is unclear.\n\n"
+        + SYSTEM_PROMPT
+    )
     if MCP_CLIENT and MCP_CLIENT.enabled:
         system_content = (
             "Workspace MCP tools are enabled: "
@@ -2745,7 +2752,7 @@ def agent_node(state: AgentState):
 
     # Automatic 1-shot recovery if Planner hit max_tokens / runaway thinking without emitting a tool call
     if CANCEL_EVENT.is_set():
-        return {"messages": [AIMessage(content="[متوقف شد توسط کاربر]", tool_calls=[])]}
+        return {"messages": [AIMessage(content=tr("[متوقف شد توسط کاربر]", "[Stopped by user]"), tool_calls=[])]}
 
     if was_truncated and not response.tool_calls:
         console.print_raw(
@@ -2756,7 +2763,7 @@ def agent_node(state: AgentState):
                 "SYSTEM RECOVERY: Your previous turn was cut off during internal reasoning before calling a tool. "
                 "Do NOT perform manual calculations in your head. "
                 "Immediately call the single next tool needed (e.g. `read_file`, `run_script`, `delegate_to_coder`, or `complete_task`), "
-                "or give a concise final Persian summary if all steps are done."
+                "or give a concise final summary in the user's language if all steps are done."
             )
         )
         response, was_truncated = _invoke_planner_streaming(
@@ -2778,7 +2785,7 @@ def agent_node(state: AgentState):
     if was_truncated and not response.tool_calls:
         clean_content = (
             (clean_content + "\n\n" if clean_content else "")
-            + "[هشدار: پاسخ پلنر به خاطر سقف توکن نیمه‌کاره ماند. برای ادامه بنویس «ادامه بده».]"
+            + tr("[هشدار: پاسخ پلنر به خاطر سقف توکن نیمه‌کاره ماند. برای ادامه بنویس «ادامه بده».]", "[The Planner reached its token limit. Type \"continue\" to resume.]")
         )
 
     clean_msg = AIMessage(
@@ -2802,14 +2809,14 @@ def should_continue(state: AgentState):
         if STEP_BUDGET["used"] >= STEP_BUDGET["limit"]:
             extra, reason = request_budget_extension()
             ans = console.ask(
-                f"\n[BUDGET] سقف {STEP_BUDGET['limit']} قدم پر شد.\n"
+                tr(f"\n[BUDGET] سقف {STEP_BUDGET['limit']} قدم پر شد.\n"
                 f"پیشنهاد پلنر: {extra} قدم دیگه نیاز دارم ({reason}).\n"
-                "تایید می‌کنی؟ (y/n): "
+                "تایید می‌کنی؟ (y/n): ", f"\n[BUDGET] The limit of {STEP_BUDGET['limit']} steps has been reached.\nThe Planner requests {extra} more steps ({reason}).\nApprove? (y/n): ")
             ).lower()
             if ans in {"y", "yes", "بله", "آره"}:
                 STEP_BUDGET["limit"] += extra
             else:
-                console.print("[متوقف شد توسط کاربر]")
+                console.print(tr("[متوقف شد توسط کاربر]", "[Stopped by user]"))
                 return END
         STEP_BUDGET["used"] += 1
     return "tools"
@@ -2836,17 +2843,17 @@ def select_models(
     global PLANNER_KEY, CODER_KEY, CODER_REASONING
     models = lms.list_llms()
     if not models:
-        console.print("هیچ مدل LLM توی LM Studio پیدا نشد.")
+        console.print(tr("هیچ مدل LLM توی LM Studio پیدا نشد.", "LM Studio has no language models available."))
         sys.exit(1)
 
     if not (planner_arg and coder_arg):
-        console.print("\nمدل‌های موجود در LM Studio:")
+        console.print(tr("\nمدل‌های موجود در LM Studio:", "\nModels available in LM Studio:"))
         for idx, m in enumerate(models, 1):
             console.print_raw(f"  {idx}. {m}")
 
     def _pick(label: str) -> str:
         while True:
-            prompt = f"شماره مدل {label} رو وارد کن (1-{len(models)}): "
+            prompt = tr(f"شماره مدل {label} رو وارد کن (1-{len(models)}): ", f"Enter the model number for {label} (1-{len(models)}): ")
             raw = (console.ask_interactive(prompt, use_history=False,
                                             echo_persian=False,
                                             conversation_prompt=True)
@@ -2855,22 +2862,22 @@ def select_models(
                 raise RuntimeError("GUI closed during model selection")
             if raw.isdigit() and 1 <= int(raw) <= len(models):
                 return models[int(raw) - 1]
-            console.print("شماره نامعتبره، دوباره وارد کن.")
+            console.print(tr("شماره نامعتبره، دوباره وارد کن.", "Invalid number. Try again."))
 
-    planner = planner_arg or _pick("PLANNER (مثلاً Qwen 3.5 / Gemma 4)")
-    coder = coder_arg or _pick("CODER (مثلاً Qwen 2.5 Coder)")
+    planner = planner_arg or _pick(tr("PLANNER (مثلاً Qwen 3.5 / Gemma 4)", "PLANNER (e.g. Qwen 3.5 / Gemma 4)"))
+    coder = coder_arg or _pick(tr("CODER (مثلاً Qwen 2.5 Coder)", "CODER (e.g. Qwen 2.5 Coder)"))
     PLANNER_KEY, CODER_KEY, CODER_REASONING = planner, coder, lms.model_reasoning(coder)
     console.print_raw(f"\nPlanner: {PLANNER_KEY}\nCoder:   {CODER_KEY}")
     console.print_raw(f"Coder reasoning: {coder_reasoning_summary(CODER_REASONING)}")
 
 
 def print_help() -> None:
-    lines = ["\nدستورات سیستمی (با تایپ `/` لیست کامل باز می‌شود):"]
+    lines = [tr("\nدستورات سیستمی (با تایپ `/` لیست کامل باز می‌شود):", "\nSystem commands (type / to open the full list):")]
     for cmd, desc in SLASH_COMMANDS:
-        lines.append(f"  {cmd:<14} {desc}")
+        lines.append(f"  {cmd:<14} {current_text(desc)}")
     lines.append(
-        "\nنکته: حین تفکر یا پاسخ مدل هم می‌تونی دستور `/` بزنی (فوراً اجرا می‌شه) "
-        "یا پیام جدید بفرستی (می‌ره توی صف و هر لحظه با `/queue` و `/qedit` قابل ویرایشه)."
+        tr("\nنکته: حین تفکر یا پاسخ مدل هم می‌تونی دستور `/` بزنی (فوراً اجرا می‌شه) "
+        "یا پیام جدید بفرستی (می‌ره توی صف و هر لحظه با `/queue` و `/qedit` قابل ویرایشه).", "\nYou can run slash commands while a model is working. New messages go into the queue, where /queue and /qedit let you view or edit them.")
     )
     console.print("\n".join(lines))
 
@@ -2888,13 +2895,13 @@ def parse_message_effort(text: str) -> tuple[str, str | None]:
 def format_queue_view() -> str:
     with QUEUE_LOCK:
         if not MESSAGE_QUEUE:
-            return "صف پیام‌ها خالی است."
-        lines = [f"=== صف پیام‌ها ({len(MESSAGE_QUEUE)} پیام) ==="]
+            return tr("صف پیام‌ها خالی است.", "The message queue is empty.")
+        lines = [tr(f"=== صف پیام‌ها ({len(MESSAGE_QUEUE)} پیام) ===", f"=== Message queue ({len(MESSAGE_QUEUE)} messages) ===")]
         for idx, item in enumerate(MESSAGE_QUEUE, 1):
             eff = item.get("effort")
-            eff_tag = f" [تفکر: {eff}]" if eff else ""
+            eff_tag = tr(f" [تفکر: {eff}]", f" [Reasoning: {eff}]") if eff else ""
             lines.append(f"  {idx}. {item['text']}{eff_tag}")
-        lines.append("برای ویرایش: /qedit <شماره> <متن جدید> | حذف: /qdel <شماره> | پاک‌سازی: /qclear")
+        lines.append(tr("برای ویرایش: /qedit <شماره> <متن جدید> | حذف: /qdel <شماره> | پاک‌سازی: /qclear", "Edit: /qedit <number> <new text> | Remove: /qdel <number> | Clear: /qclear"))
         return "\n".join(lines)
 
 
@@ -2958,7 +2965,7 @@ def handle_slash_command(
         # Typed `/think:high` with no message body -> switch default effort
         CONFIG["reasoning_effort"] = msg_eff
         publish_gui_status()
-        console.print(f"سطح تفکر پیش‌فرض تغییر کرد به: {msg_eff}")
+        console.print(tr(f"سطح تفکر پیش‌فرض تغییر کرد به: {msg_eff}", f"Default reasoning effort changed to {msg_eff}."))
         return "handled"
 
     parts = stripped.split(maxsplit=2)
@@ -2983,7 +2990,7 @@ def handle_slash_command(
                     if PENDING_CONFIRM is not None:
                         PENDING_CONFIRM["answer"] = "n"
                         CONFIRM_EVENT.set()
-            console.print("در حال توقف اجرای فعلی برای خروج...")
+            console.print(tr("در حال توقف اجرای فعلی برای خروج...", "Stopping the current run before exiting..."))
         return "exit"
 
     if cmd == "/plan":
@@ -2993,41 +3000,41 @@ def handle_slash_command(
     if cmd == "/rtl":
         new_mode = console.toggle_mode()
         publish_gui_status()
-        console.print(f"حالت نمایش فارسی تغییر کرد به: {new_mode}")
+        console.print(tr(f"حالت نمایش فارسی تغییر کرد به: {new_mode}", f"Bidirectional rendering mode changed to {new_mode}."))
         return "handled"
 
     if cmd == "/think":
         CONFIG["show_think"] = not CONFIG["show_think"]
-        state_txt = "روشن" if CONFIG["show_think"] else "خاموش"
-        console.print(f"نمایش زنده تفکر پلنر: {state_txt}")
+        state_txt = tr("روشن", "on") if CONFIG["show_think"] else tr("خاموش", "off")
+        console.print(tr(f"نمایش زنده تفکر پلنر: {state_txt}", f"Live Planner reasoning display: {state_txt}"))
         return "handled"
 
     if cmd == "/rate":
         if len(parts) != 2 or not re.fullmatch(r"\d", parts[1]) or int(parts[1]) > 5:
-            console.print("امتیاز معتبر: /rate 0..5")
+            console.print(tr("امتیاز معتبر: /rate 0..5", "Enter a rating with /rate 0..5."))
         elif accept_rating(int(parts[1]), GUI_RATING_ID):
-            console.print(f"امتیاز {int(parts[1])} از 5 ثبت شد.")
+            console.print(tr(f"امتیاز {int(parts[1])} از 5 ثبت شد.", f"Recorded a rating of {int(parts[1])}/5."))
         else:
-            console.print("گزارش آمادهٔ امتیازدهی نیست.")
+            console.print(tr("گزارش آمادهٔ امتیازدهی نیست.", "No report is ready to rate."))
         return "handled"
 
     if cmd == "/skip":
         if GUI_RATING_ID:
             invalidate_gui_rating(reason="skipped")
         else:
-            console.print("گزارش آمادهٔ امتیازدهی نیست.")
+            console.print(tr("گزارش آمادهٔ امتیازدهی نیست.", "No report is ready to rate."))
         return "handled"
 
     if cmd == "/effort":
         if len(parts) < 2 or parts[1].lower() not in VALID_EFFORTS:
             console.print(
-                f"سطح تفکر فعلی: {CONFIG['reasoning_effort']} | "
-                "استفاده: /effort none | low | medium | high"
+                tr(f"سطح تفکر فعلی: {CONFIG['reasoning_effort']} | "
+                "استفاده: /effort none | low | medium | high", f"Current effort: {CONFIG['reasoning_effort']} | Usage: /effort none | low | medium | high")
             )
             return "handled"
         CONFIG["reasoning_effort"] = parts[1].lower()
         publish_gui_status()
-        console.print(f"سطح تفکر پیش‌فرض تغییر کرد به: {CONFIG['reasoning_effort']}")
+        console.print(tr(f"سطح تفکر پیش‌فرض تغییر کرد به: {CONFIG['reasoning_effort']}", f"Default reasoning effort changed to {CONFIG['reasoning_effort']}."))
         return "handled"
 
     if cmd == "/stop":
@@ -3038,9 +3045,9 @@ def handle_slash_command(
                     if PENDING_CONFIRM is not None:
                         PENDING_CONFIRM["answer"] = "n"
                         CONFIRM_EVENT.set()
-            console.print("[درخواست توقف ثبت شد — مدل در اولین فرصت متوقف می‌شود]")
+            console.print(tr("[درخواست توقف ثبت شد — مدل در اولین فرصت متوقف می‌شود]", "[Stop requested. The model will stop as soon as it can.]"))
         else:
-            console.print("الان مدلی در حال اجرا نیست.")
+            console.print(tr("الان مدلی در حال اجرا نیست.", "No model is running a task."))
         return "handled"
 
     if cmd in {"/queue", "/q"}:
@@ -3049,22 +3056,22 @@ def handle_slash_command(
 
     if cmd == "/qedit":
         if len(parts) < 2 or not parts[1].isdigit():
-            console.print("فرمت درست: /qedit <شماره> <متن جدید>")
+            console.print(tr("فرمت درست: /qedit <شماره> <متن جدید>", "Usage: /qedit <number> <new text>"))
             return "handled"
         idx = int(parts[1]) - 1
         with QUEUE_LOCK:
             if not (0 <= idx < len(MESSAGE_QUEUE)):
-                console.print(f"پیام شماره {idx + 1} در صف وجود ندارد.")
+                console.print(tr(f"پیام شماره {idx + 1} در صف وجود ندارد.", f"There is no queued message #{idx + 1}."))
                 return "handled"
             old_item = MESSAGE_QUEUE[idx]
         if len(parts) < 3:
             if during_busy:
-                console.print(f"متن فعلی #{idx + 1}: {old_item['text']}\nبرای ویرایش بنویس: /qedit {idx + 1} <متن جدید>")
+                console.print(tr(f"متن فعلی #{idx + 1}: {old_item['text']}\nبرای ویرایش بنویس: /qedit {idx + 1} <متن جدید>", f"Current text for #{idx + 1}: {old_item['text']}\nEdit with /qedit {idx + 1} <new text>"))
                 return "handled"
-            new_raw = console.ask_interactive(f"متن جدید برای #{idx + 1}: ", use_history=False,
+            new_raw = console.ask_interactive(tr(f"متن جدید برای #{idx + 1}: ", f"New text for #{idx + 1}: "), use_history=False,
                                               conversation_prompt=True)
             if not new_raw:
-                console.print("ویرایش لغو شد.")
+                console.print(tr("ویرایش لغو شد.", "Edit cancelled."))
                 return "handled"
         else:
             new_raw = parts[2]
@@ -3077,21 +3084,21 @@ def handle_slash_command(
                 }
             count = len(MESSAGE_QUEUE)
         gui_event("queue", action="queue edit", count=count, index=idx + 1, text=new_body or new_raw)
-        console.print(f"[صف] پیام #{idx + 1} ویرایش شد: {new_body or new_raw}")
+        console.print(tr(f"[صف] پیام #{idx + 1} ویرایش شد: {new_body or new_raw}", f"[Queue] Updated message #{idx + 1}: {new_body or new_raw}"))
         return "handled"
 
     if cmd == "/qdel":
         if len(parts) < 2 or not parts[1].isdigit():
-            console.print("فرمت درست: /qdel <شماره>")
+            console.print(tr("فرمت درست: /qdel <شماره>", "Usage: /qdel <number>"))
             return "handled"
         idx = int(parts[1]) - 1
         with QUEUE_LOCK:
             if not (0 <= idx < len(MESSAGE_QUEUE)):
-                console.print(f"پیام شماره {idx + 1} در صف وجود ندارد.")
+                console.print(tr(f"پیام شماره {idx + 1} در صف وجود ندارد.", f"There is no queued message #{idx + 1}."))
                 return "handled"
             removed = MESSAGE_QUEUE.pop(idx)
         gui_event("queue", action="queue delete", count=len(MESSAGE_QUEUE), text=removed.get("text", ""))
-        console.print(f"[صف] پیام #{idx + 1} حذف شد: {removed['text'][:60]}")
+        console.print(tr(f"[صف] پیام #{idx + 1} حذف شد: {removed['text'][:60]}", f"[Queue] Removed message #{idx + 1}: {removed['text'][:60]}"))
         return "handled"
 
     if cmd == "/qclear":
@@ -3099,22 +3106,22 @@ def handle_slash_command(
             cnt = len(MESSAGE_QUEUE)
             MESSAGE_QUEUE.clear()
         gui_event("queue", action="queue clear", count=0, removed=cnt)
-        console.print(f"[صف] {cnt} پیام پاک شد.")
+        console.print(tr(f"[صف] {cnt} پیام پاک شد.", f"[Queue] Cleared {cnt} messages."))
         return "handled"
 
     if cmd in {"/next", "/scrolls"}:
         if during_busy:
-            console.print("مدل هنوز در حال اجراست؛ بعد از اتمام، پیام بعدی صف پیشنهاد می‌شود.")
+            console.print(tr("مدل هنوز در حال اجراست؛ بعد از اتمام، پیام بعدی صف پیشنهاد می‌شود.", "The model is still working. The next queued message will be offered when it finishes."))
             return "handled"
         return "next"
 
     if cmd == "/new":
-        console.print("فرمان جدید را وارد کنید؛ پیام‌های صف حفظ می‌شوند.")
+        console.print(tr("فرمان جدید را وارد کنید؛ پیام‌های صف حفظ می‌شوند.", "Enter a new command. Queued messages stay in the queue."))
         return "handled" if during_busy else "new"
 
     if cmd == "/reset":
         if during_busy:
-            console.print("دستور /reset حین اجرا مجاز نیست؛ اول /stop بزن یا صبر کن تمام شود.")
+            console.print(tr("دستور /reset حین اجرا مجاز نیست؛ اول /stop بزن یا صبر کن تمام شود.", "Wait for the current run to finish or use /stop before /reset."))
             return "handled"
         PLAN = []
         CODER_HISTORY = []
@@ -3126,18 +3133,18 @@ def handle_slash_command(
             MESSAGE_QUEUE.clear()
         if history_ref is not None:
             history_ref.clear()
-        console.print("پلن، صف پیام‌ها و حافظه گفتگو ریست شد.")
+        console.print(tr("پلن، صف پیام‌ها و حافظه گفتگو ریست شد.", "Cleared the plan, message queue, and conversation history."))
         return "handled"
 
     if cmd == "/models":
         if during_busy:
-            console.print("تغییر مدل حین اجرا مجاز نیست؛ اول /stop بزن یا صبر کن تمام شود.")
+            console.print(tr("تغییر مدل حین اجرا مجاز نیست؛ اول /stop بزن یا صبر کن تمام شود.", "Wait for the current run to finish or use /stop before changing models."))
             return "handled"
         select_models(gui=GUI_ACTIVE)
         lms.switch_to(PLANNER_KEY, ctx=CONFIG["planner_ctx"])
         return "handled"
 
-    console.print(f"دستور ناشناخته: {cmd} (برای دیدن همه دستورات `/` یا `/help` بزن)")
+    console.print(tr(f"دستور ناشناخته: {cmd} (برای دیدن همه دستورات `/` یا `/help` بزن)", f"Unknown command: {cmd}. Type / or /help to list commands."))
     return "handled"
 
 
@@ -3159,6 +3166,10 @@ def parse_args() -> argparse.Namespace:
         choices=["auto", "reshape", "native"],
         default="auto",
         help="Persian RTL rendering mode",
+    )
+    parser.add_argument(
+        "--language", type=normalize_language, choices=("fa", "en"), default="fa",
+        help="Interface language: fa (Persian, default) or en (English)",
     )
     parser.add_argument(
         "--reasoning-effort",
@@ -3244,13 +3255,13 @@ def _execute_agent_turn(app, history: list[BaseMessage], user_text: str, effort_
                                         f"\n[PLANNER -> {tc['name']}] {tc['args']}"
                                     )
                             elif msg.content:
-                                gui_stage("report", "گزارش واقعی فرمانده آماده است", actor="planner")
+                                gui_stage("report", tr("گزارش واقعی فرمانده آماده است", "The Planner's report is ready"), actor="planner")
                                 console.print(f"\nPlanner>\n{msg.content}", gui=False)
                                 gui_event("answer", text=str(msg.content))
                                 if COURT_EVENTS is not None:
                                     completed_plan = bool(PLAN) and all(item["status"] == "done" for item in PLAN)
                                     if completed_plan:
-                                        gui_stage("complete", "تمام گام‌های برنامه تکمیل شدند")
+                                        gui_stage("complete", tr("تمام گام‌های برنامه تکمیل شدند", "All plan steps are complete"))
                                     penalty = min(2, max(0, max_attempt - 1)) + min(2, escalations + blocked_results)
                                     if failed_runs:
                                         penalty += 1
@@ -3263,19 +3274,19 @@ def _execute_agent_turn(app, history: list[BaseMessage], user_text: str, effort_
                                         "rating",
                                         prompt_id=GUI_RATING_ID,
                                         estimate=rating,
-                                        prompt="ارزیابی این گزارش",
-                                        text=(f"برآورد {rating}/5؛ {successful_runs} اجرای موفق، {failed_runs} ناموفق، "
+                                        prompt=tr("ارزیابی این گزارش", "Rate this report"),
+                                        text=(tr(f"برآورد {rating}/5؛ {successful_runs} اجرای موفق، {failed_runs} ناموفق، "
                                               f"{tool_count} نتیجهٔ ابزار، بیشترین تلاش {max_attempt}، "
-                                              f"{escalations} ارجاع، {blocked_results} انسداد؛ کسر امتیاز {penalty}."),
+                                              f"{escalations} ارجاع، {blocked_results} انسداد؛ کسر امتیاز {penalty}.", f"Estimate {rating}/5. {successful_runs} successful runs, {failed_runs} failed, {tool_count} tool results, up to {max_attempt} attempts, {escalations} escalations and {blocked_results} blocked steps. Penalty: {penalty}.")),
                                     )
-                                    console.print(f"برآورد Coder: {rating}/5. رضایت شما: /rate 0..5 یا /skip", gui=False)
+                                    console.print(tr(f"برآورد Coder: {rating}/5. رضایت شما: /rate 0..5 یا /skip", f"Coder estimate: {rating}/5. Rate with /rate 0..5 or /skip."), gui=False)
                             elif GUI_ACTIVE:
-                                gui_event("request", text="پلنر متن نهایی برنگرداند. خروجی ابزارها در پنل لاگ موجود است.")
-                                gui_stage("cancelled", "نوبت بدون پاسخ متنی تمام شد")
+                                gui_event("request", text=tr("پلنر متن نهایی برنگرداند. خروجی ابزارها در پنل لاگ موجود است.", "The Planner returned no final text. Tool results are in the log."))
+                                gui_stage("cancelled", tr("نوبت بدون پاسخ متنی تمام شد", "The turn finished without a text answer"))
                         elif node == "tools":
                             text = str(msg.content)
                             if getattr(msg, "name", None) == "delegate_to_coder":
-                                gui_stage("coder_result", "نتیجهٔ کدر به پلنر رسید", actor="coder")
+                                gui_stage("coder_result", tr("نتیجهٔ کدر به پلنر رسید", "Planner received the Coder result"), actor="coder")
                             if GUI_ACTIVE or COURT_EVENTS is not None:
                                 tool_count += 1
                                 if text.startswith("ESCALATION FROM CODER"):
@@ -3305,20 +3316,20 @@ def _execute_agent_turn(app, history: list[BaseMessage], user_text: str, effort_
                             console.print(f"[REPORT]\n{preview}", gui=not GUI_ACTIVE)
         except GraphRecursionError:
             gui_event("guard", action="/guard 7", guard=7, reason="graph iteration limit")
-            gui_stage("blocked", "توقف گراف به سقف تکرار رسید")
-            gui_stage("cancelled", "نوبت به سقف تکرار رسید")
+            gui_stage("blocked", tr("توقف گراف به سقف تکرار رسید", "The workflow reached its iteration limit"))
+            gui_stage("cancelled", tr("نوبت به سقف تکرار رسید", "The turn reached its iteration limit"))
             console.print(
-                "\n[سقف تکرار گراف پر شد. اگر می‌خوای ادامه بده، بنویس 'ادامه بده' یا 'continue'.]"
+                tr("\n[سقف تکرار گراف پر شد. اگر می‌خوای ادامه بده، بنویس 'ادامه بده' یا 'continue'.]", "\n[The workflow reached its iteration limit. Type 'continue' to resume.]")
             )
         except Exception as exc:
-            gui_stage("reprimand", f"خطای واقعی اجرا: {exc}")
-            gui_stage("cancelled", "نوبت با خطا تمام شد")
-            console.print(f"\n[خطای غیرمنتظره]: {exc}")
+            gui_stage("reprimand", tr(f"خطای واقعی اجرا: {exc}", f"Execution error: {exc}"))
+            gui_stage("cancelled", tr("نوبت با خطا تمام شد", "The turn ended with an error"))
+            console.print(tr(f"\n[خطای غیرمنتظره]: {exc}", f"\n[Unexpected error]: {exc}"))
 
         if history and isinstance(history[-1], AIMessage) and history[-1].tool_calls:
             history.pop()
         if CANCEL_EVENT.is_set():
-            gui_stage("cancelled", "درخواست توقف ثبت شد")
+            gui_stage("cancelled", tr("درخواست توقف ثبت شد", "Stop requested"))
     finally:
         CONFIG["turn_reasoning_effort"] = None
         LIVE_STATUS["text"] = ""
@@ -3327,13 +3338,14 @@ def _execute_agent_turn(app, history: list[BaseMessage], user_text: str, effort_
         console.wake_busy_prompt()
         if GUI_ACTIVE and not CANCEL_EVENT.is_set():
             if not GUI_AWAITING_RATING:
-                gui_stage("idle", "آمادهٔ فرمان بعدی")
+                gui_stage("idle", tr("آمادهٔ فرمان بعدی", "Ready for the next command"))
 
 
 def main(*, scene_runner=None) -> None:
     global WORKSPACE, TRACE_FILE, PLAN, CODER_HISTORY, MODULE_INTERFACES, COURT_EVENTS, MCP_CLIENT
 
     args = parse_args()
+    set_language(args.language)
     WORKSPACE = Path(args.workspace).resolve()
     MCP_CLIENT = WorkspaceMCP(WORKSPACE, args.chrome_debug_port, console.ask)
     TRACE_FILE = WORKSPACE / "agent_trace.jsonl"
@@ -3415,7 +3427,7 @@ def main(*, scene_runner=None) -> None:
                         gui_event("session", action="session", workspace=str(WORKSPACE),
                                   phase="ready", text="Court ready", planner=PLANNER_KEY,
                                   coder=CODER_KEY)
-                        gui_stage("idle", "تالار آماده است")
+                        gui_stage("idle", tr("تالار آماده است", "The palace is ready"))
                         publish_gui_status()
                         controller = threading.Thread(
                             target=_interactive_loop, args=(app_holder["app"], history), daemon=True
@@ -3477,9 +3489,9 @@ def main(*, scene_runner=None) -> None:
     app = build_app()
     history = []
     console.print(
-        f"\nآماده! مسیر پروژه: {WORKSPACE}\n"
+        tr(f"\nآماده! مسیر پروژه: {WORKSPACE}\n"
         f"حالت فارسی: {console.mode} | تفکر پیش‌فرض: {CONFIG['reasoning_effort']} "
-        "(با `/` لیست کامل دستورات باز می‌شه؛ برای تنظیم تفکر یک پیام بزن `/think:none <پیام>`)"
+        "(با `/` لیست کامل دستورات باز می‌شه؛ برای تنظیم تفکر یک پیام بزن `/think:none <پیام>`)", f"\nReady! Workspace: {WORKSPACE}\nBidirectional rendering: {console.mode} | Default reasoning effort: {CONFIG['reasoning_effort']} (type / for commands or /think:none <message> to set effort for one message)")
     )
     _interactive_loop(app, history)
 
@@ -3509,12 +3521,12 @@ def _interactive_loop(app, history: list[BaseMessage]) -> None:
                 if not nxt_preview:
                     break
                 eff_lbl = nxt_preview.get("effort") or CONFIG["reasoning_effort"]
-                queue_prompt = "ارسال پیام بعدی از صف؟ (/scrolls یا y؛ /new یا n برای فرمان جدید)"
+                queue_prompt = tr("ارسال پیام بعدی از صف؟ (/scrolls یا y؛ /new یا n برای فرمان جدید)", "Send the next queued message? (/scrolls or y; /new or n for a new request)")
                 gui_event("queue_choice", count=qlen, choices=["/scrolls", "/new"],
                           next_text=nxt_preview["text"], text=queue_prompt)
                 console.print(
-                    f"\n[صف پیام — {qlen} پیام در انتظار]\n"
-                    f"پیام بعدی (#1) [تفکر: {eff_lbl}]: {nxt_preview['text']}"
+                    tr(f"\n[صف پیام — {qlen} پیام در انتظار]\n"
+                    f"پیام بعدی (#1) [تفکر: {eff_lbl}]: {nxt_preview['text']}", f"\n[Queue: {qlen} messages waiting]\nNext message (#1) [Reasoning: {eff_lbl}]: {nxt_preview['text']}")
                 )
                 if deferred_gui_input is not None:
                     choice, deferred_gui_input = deferred_gui_input, None
@@ -3566,7 +3578,7 @@ def _interactive_loop(app, history: list[BaseMessage]) -> None:
             if act == "next":
                 pending_to_run = pop_queued_message()
                 if pending_to_run is None:
-                    console.print("صف پیام‌ها خالی است.")
+                    console.print(tr("صف پیام‌ها خالی است.", "The message queue is empty."))
                     continue
             elif act in {"handled", "new"}:
                 continue
@@ -3584,7 +3596,7 @@ def _interactive_loop(app, history: list[BaseMessage]) -> None:
         gui_event("accepted", action="/intake", text=run_text, source=source)
 
         if run_effort:
-            console.print(f"[تنظیم تفکر این پیام: {run_effort}]")
+            console.print(tr(f"[تنظیم تفکر این پیام: {run_effort}]", f"[Reasoning effort for this message: {run_effort}]"))
 
         # 3. Execute turn: in background thread with live mid-flight input if prompt_toolkit is available
         if (HAS_PROMPT_TOOLKIT and patch_stdout is not None) or GUI_ACTIVE:
@@ -3600,7 +3612,7 @@ def _interactive_loop(app, history: list[BaseMessage]) -> None:
                 while AGENT_BUSY.is_set():
                     with CONFIRM_LOCK:
                         has_confirm = PENDING_CONFIRM is not None
-                    lbl = "⏳ تایید> " if has_confirm else "💬 صف/دستور> "
+                    lbl = tr("⏳ تایید> ", "Approval> ") if has_confirm else tr("💬 صف/دستور> ", "Queue/command> ")
                     live_in = console.ask_interactive(lbl, use_history=False, echo_persian=False, busy_prompt=True)
                     if not live_in or live_in == "__AGENT_DONE__":
                         continue
@@ -3644,9 +3656,9 @@ def _interactive_loop(app, history: list[BaseMessage]) -> None:
                         MESSAGE_QUEUE.append({"text": q_body, "effort": q_eff})
                         q_idx = len(MESSAGE_QUEUE)
                     gui_event("queue", action="queue add", count=q_idx, text=q_body)
-                    eff_note = f" [تفکر: {q_eff}]" if q_eff else ""
+                    eff_note = tr(f" [تفکر: {q_eff}]", f" [Reasoning: {q_eff}]") if q_eff else ""
                     console.print(
-                        f"[صف] پیام #{q_idx} اضافه شد{eff_note} (برای دیدن/ادیت: /queue و /qedit)"
+                        tr(f"[صف] پیام #{q_idx} اضافه شد{eff_note} (برای دیدن/ادیت: /queue و /qedit)", f"[Queue] Added message #{q_idx}{eff_note}. View or edit with /queue and /qedit.")
                     )
             worker.join(timeout=5.0)
             if should_exit:

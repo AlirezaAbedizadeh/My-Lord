@@ -19,6 +19,8 @@ For the connected agent, install LM Studio and download your models. The Planner
 
 Enter the requested model numbers when prompted. To skip selection, add `--planner MODEL_KEY --coder MODEL_KEY` using the keys from your installation. Replace the workspace path to work on another project. The agent can edit files and execute scripts there.
 
+Use `--language en` for English prompts and status messages, or `--language fa` for Persian (the default). The **Language** button switches these messages in the live desktop interface. Text direction follows the text itself, and CLI rendering can still be adjusted with `--rtl auto|reshape|native` or `/rtl`.
+
 ## Try the invoice example
 
 Ask the agent to run `check_invoice.py` once and report the first discounted total. Review the command next to the approval buttons. The example has four passing cases; the first total is 3,375 cents. To run the same checks directly:
@@ -36,13 +38,14 @@ Ask the agent to run `check_invoice.py` once and report the first discounted tot
 | Queue a request during work | Type the request and press Enter |
 | Rate a delivered report | `/rate 0` through `/rate 5` |
 | Continue without rating | Type the next request or use `/skip` |
+| Switch between Persian and English | **Language** button in the GUI |
 | Enter / leave full screen | F11 / Esc |
 
 ## Other entry points
 
 ~~~powershell
 # Terminal interface
-.\.venv\Scripts\python.exe -m my_lord --cli --workspace .\examples\invoice
+.\.venv\Scripts\python.exe -m my_lord --cli --language en --workspace .\examples\invoice
 
 # Standalone animation preview
 .\.venv\Scripts\python.exe -m my_lord.gui.preview
