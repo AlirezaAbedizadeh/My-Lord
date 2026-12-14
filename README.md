@@ -53,4 +53,8 @@ Or run the same workspace in the terminal:
 
 Try asking: **“Run the invoice checks. How many cases pass, and what is the discounted total for three units?”** The approval prompt shows the Python command before it runs; the report gives the results.
 
+## Use workspace tools over MCP
+
+In the CLI or GUI, `/mcp` lets you choose which MCP tools the Planner can use. These tools read files, search text, inspect metadata, extract document text, and optionally read a Chrome tab you select. Other local clients can also run the workspace server independently. See the [MCP setup guide](docs/mcp.md).
+
 [Getting started](docs/getting-started.md) · [Event protocol](docs/event-protocol.md) · [Invoice example](examples/invoice/check_invoice.py) · [Sound credits](docs/credits.md)
