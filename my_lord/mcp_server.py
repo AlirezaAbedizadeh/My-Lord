@@ -1,9 +1,11 @@
 """Read-only workspace tools for local MCP clients."""
 
 import argparse
+import asyncio
 import base64
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import file_digest
 from itertools import islice
@@ -13,14 +15,21 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
+from unicodedata import category
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 from zlib import error as DecompressionError
 
 from docx import Document
 from docx.text.paragraph import Paragraph
-from mcp.server.fastmcp import FastMCP
+from httpx import AsyncClient, HTTPError
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 from mcp.types import ImageContent, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
 from pypdf import PdfReader
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import WebSocketException
 
 
 MAX_READ_BYTES = 1024 * 1024
@@ -28,7 +37,93 @@ MAX_ZIP_ENTRIES = 32
 MAX_SEARCH_FILE_BYTES = 1024 * 1024
 MAX_EXTRACT_CHARS = 100_000
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+CHROME_READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+TAB_SELECTION = ClientCapabilities(elicitation=ElicitationCapability(form=FormElicitationCapability()))
 Content = TextContent | ImageContent
+
+
+@dataclass(frozen=True)
+class ChromeTab:
+    target_id: str
+    title: str
+    url: str
+
+
+class ChromeTabChoice(BaseModel):
+    tab_number: int = Field(ge=1, description="Number of the Chrome tab you want to share")
+
+
+async def chrome_tabs(port: int) -> list[ChromeTab]:
+    try:
+        async with AsyncClient(trust_env=False, timeout=5) as client:
+            response = await client.get(f"http://127.0.0.1:{port}/json/list")
+            response.raise_for_status()
+            targets = response.json()
+    except (HTTPError, ValueError) as error:
+        raise ValueError(
+            f"Could not list Chrome tabs on 127.0.0.1:{port}. "
+            "Start Chrome with the debugging port and separate profile from the MCP setup guide."
+        ) from error
+    if not isinstance(targets, list):
+        raise ValueError("The Chrome debugging endpoint did not return a tab list.")
+    tabs = []
+    for target in targets:
+        if not isinstance(target, dict) or target.get("type") != "page":
+            continue
+        target_id, title, url = (target.get(key) for key in ("id", "title", "url"))
+        if not all(isinstance(value, str) for value in (target_id, title, url)):
+            continue
+        if re.fullmatch(r"[a-zA-Z0-9_-]+", target_id) and urlsplit(url).scheme in {"http", "https"}:
+            tabs.append(ChromeTab(target_id, title, url))
+    return tabs
+
+
+def choice_label(value: str) -> str:
+    return "".join(" " if category(char) in {"Cc", "Cf", "Zl", "Zp"} else char for char in value)
+
+
+async def cdp_request(socket: ClientConnection, sequence: int, method: str, **params) -> dict:
+    await socket.send(json.dumps({"id": sequence, "method": method, "params": params}))
+    while True:
+        message = json.loads(await socket.recv())
+        if message.get("id") == sequence:
+            if "error" in message:
+                raise ValueError("Chrome could not read this page. Select the tab again after it loads.")
+            return message["result"]
+
+
+async def chrome_tab_text(port: int, tab: ChromeTab, max_chars: int) -> dict:
+    # Run a fixed read in an isolated frame so page scripts cannot replace its built-ins.
+    expression = f"""(() => {{
+        const url = location.href;
+        if (url !== {json.dumps(tab.url)}) return null;
+        const limit = {max_chars};
+        const text = document.body?.innerText ?? "";
+        const chars = Array.from(text.slice(0, 2 * (limit + 1)));
+        return {{title: document.title, url,
+                 text: chars.slice(0, limit).join(""), truncated: chars.length > limit}};
+    }})()"""
+    try:
+        async with asyncio.timeout(10):
+            async with connect(
+                f"ws://127.0.0.1:{port}/devtools/page/{tab.target_id}",
+                proxy=None, open_timeout=5, close_timeout=1, max_size=2 * 1024 * 1024,
+            ) as socket:
+                tree = await cdp_request(socket, 1, "Page.getFrameTree")
+                frame_id = tree["frameTree"]["frame"]["id"]
+                context = await cdp_request(socket, 2, "Page.createIsolatedWorld", frameId=frame_id)
+                result = await cdp_request(
+                    socket, 3, "Runtime.evaluate", expression=expression,
+                    contextId=context["executionContextId"], returnByValue=True, timeout=5000,
+                )
+    except (OSError, TimeoutError, WebSocketException) as error:
+        raise ValueError("Could not read the selected Chrome tab. Check that it is still open.") from error
+    if "exceptionDetails" in result:
+        raise ValueError("Chrome could not read the selected page.")
+    value = result["result"].get("value")
+    if value is None:
+        raise ValueError("The tab navigated after selection. Choose the tab again.")
+    return value
 
 
 def workspace_path(workspace: Path, value: str) -> Path:
@@ -239,11 +334,41 @@ def read_zip_page(
     return [json_content({"path": path, "entries": metadata, "next_cursor": cursor}), *payloads]
 
 
-def create_server(workspace: Path) -> FastMCP:
+def create_server(workspace: Path, chrome_debug_port: int | None = None) -> FastMCP:
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError("Workspace must be a directory.")
     server = FastMCP("My Lord Workspace")
+
+    if chrome_debug_port is not None:
+        port = chrome_debug_port
+        if not 1 <= port <= 65535:
+            raise ValueError("Chrome debugging port must be between 1 and 65535.")
+
+        @server.tool(annotations=CHROME_READ_ONLY)
+        async def read_chrome_tab(ctx: Context, max_chars: int = 20_000) -> dict:
+            """Ask the user to select a Chrome tab, then read its title, URL and visible main-page text."""
+            if not 1 <= max_chars <= 100_000:
+                raise ValueError("max_chars must be between 1 and 100000.")
+            if not ctx.session.check_client_capability(TAB_SELECTION):
+                raise ValueError("Use an MCP client that supports an interactive tab selection form.")
+            tabs = await chrome_tabs(port)
+            if not tabs:
+                raise ValueError("Open an HTTP or HTTPS page in the Chrome debugging window.")
+            choices = "\n".join(
+                f"{index}. {choice_label(tab.title)[:120] or '(untitled)'} — {choice_label(tab.url)}"
+                for index, tab in enumerate(tabs, 1)
+            )
+            selection = await ctx.elicit(
+                message=f"Choose the number of the Chrome tab to share with this MCP client.\n\n{choices}",
+                schema=ChromeTabChoice,
+            )
+            if selection.action != "accept":
+                return {"status": "cancelled"}
+            index = selection.data.tab_number - 1
+            if not 0 <= index < len(tabs):
+                raise ValueError("Choose one of the listed tab numbers.")
+            return await chrome_tab_text(port, tabs[index], max_chars)
 
     @server.tool(annotations=READ_ONLY)
     def list_files(subpath: str = ".", offset: int = 0, limit: int = 200) -> dict:
@@ -380,9 +505,10 @@ def create_server(workspace: Path) -> FastMCP:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True, help="Directory to share with the MCP client")
+    parser.add_argument("--chrome-debug-port", type=int, help="Opt in to reading user-selected Chrome tabs on this localhost port")
     args = parser.parse_args()
     try:
-        server = create_server(args.workspace)
+        server = create_server(args.workspace, args.chrome_debug_port)
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     server.run(transport="stdio")
