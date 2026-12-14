@@ -1,10 +1,21 @@
 """Connect the shared My Lord controller to its optional workspace MCP server."""
 
 import asyncio
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
 from threading import Lock
+
+
+@dataclass(frozen=True)
+class MCPImage:
+    path: str
+    mime_type: str
+    data: str
+
+    def model_input(self) -> dict:
+        return {"type": "image_url", "image_url": {"url": f"data:{self.mime_type};base64,{self.data}"}}
 
 
 class WorkspaceMCP:
@@ -54,10 +65,12 @@ class WorkspaceMCP:
                 result = asyncio.run(self._request(name, arguments))
         else:
             result = asyncio.run(self._request(name, arguments))
+        images = []
         if result.structuredContent is not None:
-            return json.dumps(result.structuredContent, ensure_ascii=False)[:16_000]
+            return json.dumps(result.structuredContent, ensure_ascii=False)[:16_000], images
         texts = []
         skip_blocks = set()
+        image_paths = {}
         if name == "read_file" and not result.isError and result.content:
             metadata = json.loads(result.content[0].text)
             if metadata.get("encoding") == "base64":
@@ -66,11 +79,16 @@ class WorkspaceMCP:
                 entry["content_index"] for entry in metadata.get("entries", [])
                 if entry.get("encoding") == "base64"
             )
+            if metadata.get("encoding") == "image":
+                image_paths[1] = metadata["path"]
+            for entry in metadata.get("entries", []):
+                if entry.get("encoding") == "image":
+                    image_paths[entry["content_index"]] = f"{metadata['path']}!{entry['path']}"
         for index, block in enumerate(result.content):
             if block.type == "text" and index not in skip_blocks:
                 texts.append(block.text)
             elif block.type == "image":
-                texts.append(f"Image payload received ({block.mimeType}).")
+                images.append(MCPImage(image_paths.get(index, f"MCP image {index}"), block.mimeType, block.data))
         if skip_blocks:
             texts.append("Binary payload omitted from the model context. File metadata is above.")
-        return "\n".join(texts)[:16_000]
+        return "\n".join(texts)[:16_000], images
