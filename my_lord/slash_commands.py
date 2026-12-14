@@ -23,6 +23,7 @@ SLASH_COMMANDS = (
     ("/plan", "نمایش وضعیت پلن فعلی"),
     ("/rtl", "تغییر نمایش فارسی بین auto، reshape و native"),
     ("/models", "تغییر مدل‌های Planner و Coder"),
+    ("/mcp", "انتخاب ابزارهای MCP؛ /mcp all یا /mcp off"),
     ("/reset", "پاک کردن پلن، صف و حافظهٔ گفتگو"),
     ("/exit", "خروج از برنامه"),
 )
